@@ -1,4 +1,4 @@
-#include <stdio.h>
+#include "shared_types.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_adc/adc_oneshot.h"

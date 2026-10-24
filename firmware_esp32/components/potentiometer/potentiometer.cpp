@@ -37,11 +37,15 @@ int get_pot_value(adc_channel_t channel)
 
 void get_pot_value_task(void* arg) 
 {
-    adc_channel_t channel = *(adc_channel_t*)arg;
+    AdcTaskConfig_t *config = (AdcTaskConfig_t *)arg;
+    StreamData_t pot_data;
+    pot_data.source_id = SOURCE_ADC;
+    MotorData_t adc_value;
     while(1) {
-        int adc_value;
+        adc_value.shoulder_angle = get_pot_value(channel);
         vTaskDelay(pdMS_TO_TICKS(500));
-        adc_value = get_pot_value(channel);
-        ESP_LOGI(TAG, "Potentiometer Raw Value: %d", adc_value);
+        pot_data.payload_value = adc_value;
+        xQueueSend(config->queue_handle, &pot_data, pdMS_TO_TICKS(10));
+        vTaskDelay(pdMS_TO_TICKS(100)); // Read at 10Hz
     }
 }

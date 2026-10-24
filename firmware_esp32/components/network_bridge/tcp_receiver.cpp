@@ -57,6 +57,7 @@ void receive_stream(int client_socket)
                     }
                     if (!pending.empty()) {
                         ESP_LOGI(TAG, "JSON: %s", pending.c_str());
+                        
                     }
                 }
                 pending.clear();
@@ -133,7 +134,7 @@ extern "C" esp_err_t tcp_receiver_start(void)
 {
     // Socket reads block, so keep them in a dedicated FreeRTOS task.
     const BaseType_t created =
-        xTaskCreate(receiver_task, "tcp_receiver", TASK_STACK_SIZE, nullptr, 5, nullptr);
+        xTaskCreatePinnedToCore(receiver_task, "tcp_receiver", TASK_STACK_SIZE, nullptr, 5, nullptr, 0);
     if (created != pdPASS) {
         ESP_LOGE(TAG, "Could not create receiver task");
         return ESP_ERR_NO_MEM;
