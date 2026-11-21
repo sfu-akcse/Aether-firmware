@@ -12,9 +12,9 @@
 #include <stdint.h>
 
 typedef struct {
-    uint16_t shoulder_angle;
-    uint16_t elbow_angle;
-    uint16_t base_angle;
+    int16_t x;
+    int16_t y;
+    int16_t z;
 } MotorData_t;
 
 typedef struct {

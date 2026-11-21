@@ -1,4 +1,5 @@
 #include "tcp_receiver.h"
+#include "shared_types.h"
 
 #include <cerrno>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
 #include "sdkconfig.h"
+#include "cJSON.h"
 
 #ifndef CONFIG_AETHER_TCP_HOST
 // Keeps older sdkconfig files buildable until menuconfig is regenerated.
@@ -21,6 +23,38 @@ namespace {
 constexpr char TAG[] = "tcp_receiver";
 constexpr int RECEIVE_BUFFER_SIZE = 512;
 constexpr int TASK_STACK_SIZE = 6144;
+
+bool parse_tcp_data(const char *input_str, MotorData_t *out_cmd)
+{
+    if (input_str == nullptr || out_cmd == nullptr) {
+        return false;
+    }
+
+    *out_cmd = {};
+
+    cJSON *root = cJSON_Parse(input_str);
+    if (root == nullptr) {
+        ESP_LOGW(TAG, "Invalid JSON payload");
+        return false;
+    }
+
+    cJSON *right_hand = cJSON_GetObjectItemCaseSensitive(root, "right_hand");
+    cJSON *xyz = cJSON_GetObjectItemCaseSensitive(right_hand, "xyz");
+    if (cJSON_IsObject(xyz)) {
+        cJSON *x = cJSON_GetObjectItemCaseSensitive(xyz, "x");
+        cJSON *y = cJSON_GetObjectItemCaseSensitive(xyz, "y");
+        cJSON *z = cJSON_GetObjectItemCaseSensitive(xyz, "z");
+
+        if (cJSON_IsNumber(x) && cJSON_IsNumber(y) && cJSON_IsNumber(z)) {
+            out_cmd->x = static_cast<float>(x->valuedouble);
+            out_cmd->y = static_cast<float>(y->valuedouble);
+            out_cmd->z = static_cast<float>(z->valuedouble);
+        }
+    }
+
+    cJSON_Delete(root);
+    return true;
+}
 
 void receive_stream(int client_socket)
 {
@@ -56,7 +90,14 @@ void receive_stream(int client_socket)
                         pending.pop_back();
                     }
                     if (!pending.empty()) {
-                        ESP_LOGI(TAG, "JSON: %s", pending.c_str());
+                        MotorData_t cmd;
+                        if(parse_tcp_data(pending.c_str(), &cmd)) {
+                            ESP_LOGI(TAG, "xyz: [%.2d, %.2d, %.2d]", cmd.x, cmd.y, cmd.z);
+                            // if (arm_queue != nullptr &&
+                            //     xQueueSend(arm_queue, &cmd, pdMS_TO_TICKS(10)) != pdTRUE) {
+                            //     ESP_LOGW(TAG, "Arm queue full, dropped frame");
+                            // }
+                        }
                         
                     }
                 }
