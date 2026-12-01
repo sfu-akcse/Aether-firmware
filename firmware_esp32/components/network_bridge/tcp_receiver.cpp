@@ -10,6 +10,7 @@
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
 #include "sdkconfig.h"
+#include "cJSON.h"
 
 #ifndef CONFIG_AETHER_TCP_HOST
 // Keeps older sdkconfig files buildable until menuconfig is regenerated.
@@ -22,7 +23,39 @@ constexpr char TAG[] = "tcp_receiver";
 constexpr int RECEIVE_BUFFER_SIZE = 512;
 constexpr int TASK_STACK_SIZE = 6144;
 
-void receive_stream(int client_socket)
+bool parse_tcp_data(const char *input_str, MotorData_t *out_cmd)
+{
+    if (input_str == nullptr || out_cmd == nullptr) {
+        return false;
+    }
+
+    *out_cmd = {};
+
+    cJSON *root = cJSON_Parse(input_str);
+    if (root == nullptr) {
+        ESP_LOGW(TAG, "Invalid JSON payload");
+        return false;
+    }
+
+    cJSON *right_hand = cJSON_GetObjectItemCaseSensitive(root, "right_hand");
+    cJSON *xyz = cJSON_GetObjectItemCaseSensitive(right_hand, "xyz");
+    if (cJSON_IsObject(xyz)) {
+        cJSON *x = cJSON_GetObjectItemCaseSensitive(xyz, "x");
+        cJSON *y = cJSON_GetObjectItemCaseSensitive(xyz, "y");
+        cJSON *z = cJSON_GetObjectItemCaseSensitive(xyz, "z");
+
+        if (cJSON_IsNumber(x) && cJSON_IsNumber(y) && cJSON_IsNumber(z)) {
+            out_cmd->x = static_cast<float>(x->valuedouble);
+            out_cmd->y = static_cast<float>(y->valuedouble);
+            out_cmd->z = static_cast<float>(z->valuedouble);
+        }
+    }
+
+    cJSON_Delete(root);
+    return true;
+}
+
+void receive_stream(int client_socket, QueueHandle_t arm_queue)
 {
     // TCP is a byte stream: one recv() may contain part of a JSON message or
     // several messages. Accumulate bytes until the sender's newline delimiter.
@@ -56,7 +89,18 @@ void receive_stream(int client_socket)
                         pending.pop_back();
                     }
                     if (!pending.empty()) {
-                        ESP_LOGI(TAG, "JSON: %s", pending.c_str());
+                        MotorData_t cmd;
+                        if(parse_tcp_data(pending.c_str(), &cmd)) {
+                            // ESP_LOGI(TAG, "xyz: [%.2d, %.2d, %.2d]", cmd.x, cmd.y, cmd.z);
+                            StreamData_t packet = {
+                                .source_id = SOURCE_TCP,
+                                .payload_value = cmd,
+                            };
+                            if (xQueueSend(arm_queue, &packet, pdMS_TO_TICKS(10)) != pdTRUE) {
+                                ESP_LOGW(TAG, "Arm queue full, dropped frame");
+                            }
+                        }
+                        
                     }
                 }
                 pending.clear();
@@ -108,8 +152,10 @@ int connect_to_laptop()
     return client_socket;
 }
 
-void receiver_task(void *)
+void receiver_task(void *argument)
 {
+    QueueHandle_t arm_queue = static_cast<QueueHandle_t>(argument);
+
     // Run independently of app_main and reconnect whenever the laptop program
     // starts late, Docker restarts, Wi-Fi briefly drops, or the socket closes.
     while (true) {
@@ -120,7 +166,7 @@ void receiver_task(void *)
         }
 
         ESP_LOGI(TAG, "Connected to laptop TCP sender");
-        receive_stream(client_socket);
+        receive_stream(client_socket, arm_queue);
         shutdown(client_socket, SHUT_RDWR);
         close(client_socket);
         vTaskDelay(pdMS_TO_TICKS(2000));
@@ -129,11 +175,16 @@ void receiver_task(void *)
 
 }  // namespace
 
-extern "C" esp_err_t tcp_receiver_start(void)
+extern "C" esp_err_t tcp_receiver_start(QueueHandle_t arm_queue)
 {
+    if (arm_queue == nullptr) {
+        ESP_LOGE(TAG, "Arm queue is null");
+        vTaskDelete(nullptr);
+    }
+
     // Socket reads block, so keep them in a dedicated FreeRTOS task.
     const BaseType_t created =
-        xTaskCreate(receiver_task, "tcp_receiver", TASK_STACK_SIZE, nullptr, 5, nullptr);
+        xTaskCreatePinnedToCore(receiver_task, "tcp_receiver", TASK_STACK_SIZE, arm_queue, 5, nullptr, 0);
     if (created != pdPASS) {
         ESP_LOGE(TAG, "Could not create receiver task");
         return ESP_ERR_NO_MEM;
